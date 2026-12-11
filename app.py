@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-外卖骑手权益保障预警系统 —— 成品大屏
-用途：读取 2 号位数学同学产出的词频表与聚类表，渲染真实词云图和聚类散点图。
-数据：data/词云词频表.csv、data/聚类散点表.csv、data/岗位聚类结果.csv、data/投诉聚类结果.csv
-配色：深色科技蓝大屏风格（背景 #020A18 → #081A38，主色 #00E5FF）
+外卖骑手权益保障预警系统
+页面：总览大屏 / 画像下钻 / 筛选查询 / 预警列表 / 数据导出
+数据：data/ 下四份 CSV，系统只读，不改写原始文件。
 运行：streamlit run app.py
 """
 
 import os
+import html
+import inspect
+
 import pandas as pd
 import streamlit as st
 import matplotlib
@@ -16,18 +18,16 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from wordcloud import WordCloud
 
-# 中文字体：避免散点图标题/坐标轴/图例显示成方块
-# 部署版字体随项目打包，走相对路径，云端沙箱同样能加载
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
 CN_FONT = os.path.join(BASE_DIR, "fonts", "simhei.ttf")
 if not os.path.exists(CN_FONT):
-    CN_FONT = r"C:\Windows\Fonts\msyh.ttc"  # 本机兜底
+    CN_FONT = r"C:\Windows\Fonts\msyh.ttc"
 if os.path.exists(CN_FONT):
     font_manager.fontManager.addfont(CN_FONT)
     plt.rcParams["font.sans-serif"] = ["SimHei", "Microsoft YaHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-# ---------- 页面基础配置 ----------
 st.set_page_config(
     page_title="外卖骑手权益保障预警系统",
     page_icon="🛵",
@@ -35,144 +35,89 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# ---------- 全局样式：科技蓝大屏 ----------
+
+def width_kw():
+    """兼容新旧 Streamlit：新版用 width='stretch'，旧版用 use_container_width。"""
+    if "width" in inspect.signature(st.pyplot).parameters:
+        return {"width": "stretch"}
+    return {"use_container_width": True}
+
 st.markdown(
     """
     <style>
-        .stApp {
-            background: linear-gradient(180deg, #020A18 0%, #081A38 55%, #04101F 100%);
-        }
-        .block-container {
-            padding-top: 1.6rem;
-            padding-bottom: 2rem;
-        }
-        .dash-title { text-align: center; padding: 0.6rem 0 0.2rem 0; }
+        .stApp { background: linear-gradient(180deg, #020A18 0%, #081A38 55%, #04101F 100%); }
+        .block-container { padding-top: 1.2rem; padding-bottom: 2rem; }
+        .dash-title { text-align: center; padding: 0.5rem 0 0.2rem 0; }
         .dash-title h1 {
-            font-size: 2.35rem;
-            font-weight: 700;
-            letter-spacing: 2px;
-            margin: 0;
-            color: #7DD8FF;
-            text-shadow: 0 0 24px rgba(0, 229, 255, 0.25);
+            font-size: 2.3rem; font-weight: 700; letter-spacing: 2px; margin: 0;
+            color: #7DD8FF; text-shadow: 0 0 24px rgba(0, 229, 255, 0.25);
         }
         @supports (-webkit-background-clip: text) {
             .dash-title h1 {
                 background: linear-gradient(90deg, #38BDF8, #00E5FF, #7FA8D9);
-                -webkit-background-clip: text;
-                -webkit-text-fill-color: transparent;
+                -webkit-background-clip: text; -webkit-text-fill-color: transparent;
             }
         }
-        .dash-subtitle {
-            text-align: center;
-            color: #7FA8D9;
-            font-size: 0.95rem;
-            letter-spacing: 1px;
-            margin-top: 0.3rem;
+        .dash-subtitle { text-align: center; color: #7FA8D9; font-size: 0.92rem; letter-spacing: 1px; margin-top: 0.3rem; }
+        .dash-divider { height: 1px; margin: 0.8rem auto 0.6rem auto; width: 88%;
+            background: linear-gradient(90deg, transparent, #14335F, transparent); }
+        .nav-bar { display: flex; gap: 0.45rem; justify-content: center; flex-wrap: wrap; margin: 0 auto 1.2rem auto; }
+        .nav-item {
+            color: #9FC4EC; text-decoration: none; font-size: 0.9rem; padding: 0.42rem 1.1rem;
+            border: 1px solid #14335F; border-radius: 20px;
+            background: rgba(10, 28, 56, 0.6);
         }
-        .dash-divider {
-            height: 1px;
-            margin: 0.9rem auto 1.1rem auto;
-            width: 88%;
-            background: linear-gradient(90deg, transparent, #14335F, transparent);
-        }
-        .metric-row {
-            display: flex;
-            gap: 1rem;
-            justify-content: center;
-            margin-bottom: 1.2rem;
-        }
-        .metric-card {
-            flex: 1;
-            max-width: 240px;
+        .nav-item:hover { color: #E8F4FF; border-color: #00E5FF; }
+        .nav-item.active { color: #02101F; background: #00E5FF; border-color: #00E5FF; font-weight: 600; }
+        .metric-row { display: flex; gap: 1rem; justify-content: center; margin-bottom: 1rem; }
+        .metric-card { flex: 1; max-width: 240px;
             background: linear-gradient(160deg, rgba(10,28,56,0.72), rgba(5,16,36,0.78));
-            border: 1px solid #14335F;
-            border-radius: 12px;
-            padding: 0.9rem 1rem;
-            text-align: center;
-        }
-        .metric-value {
-            color: #00E5FF;
-            font-size: 1.9rem;
-            font-weight: 700;
-            line-height: 1.1;
-        }
-        .metric-label {
-            color: #7FA8D9;
-            font-size: 0.85rem;
-            margin-top: 0.3rem;
-        }
-        .chart-card {
+            border: 1px solid #14335F; border-radius: 12px; padding: 0.85rem 1rem; text-align: center; }
+        .metric-value { color: #00E5FF; font-size: 1.8rem; font-weight: 700; line-height: 1.1; }
+        .metric-label { color: #7FA8D9; font-size: 0.84rem; margin-top: 0.3rem; }
+        .chart-card, .panel-card {
             background: linear-gradient(160deg, rgba(10,28,56,0.72), rgba(5,16,36,0.78));
-            border: 1px solid #14335F;
-            border-radius: 12px;
-            padding: 1rem 1.1rem 1.1rem 1.1rem;
-            height: 100%;
-        }
-        .card-head {
-            display: flex;
-            align-items: center;
-            gap: 0.6rem;
-            margin-bottom: 0.6rem;
-        }
-        .card-dot {
-            width: 9px;
-            height: 9px;
-            border-radius: 50%;
-            background: #00E5FF;
-            box-shadow: 0 0 10px #00E5FF;
-        }
-        .card-title {
-            color: #E8F4FF;
-            font-size: 1.1rem;
-            font-weight: 600;
-            letter-spacing: 0.5px;
-        }
-        .card-tag {
-            margin-left: auto;
-            color: #00FFA8;
-            font-size: 0.78rem;
-            border: 1px solid rgba(0, 255, 168, 0.35);
-            border-radius: 20px;
-            padding: 0.12rem 0.6rem;
-        }
-        .footer-note {
-            text-align: center;
-            color: #4E6E96;
-            font-size: 0.78rem;
-            margin-top: 1.4rem;
-        }
-        .risk-panel {
-            background: linear-gradient(160deg, rgba(10,28,56,0.72), rgba(5,16,36,0.78));
-            border: 1px solid #14335F;
-            border-radius: 12px;
-            padding: 1rem 1.2rem 1.2rem 1.2rem;
-            margin-top: 1.4rem;
-        }
-        .risk-title {
-            color: #E8F4FF;
-            font-size: 1.1rem;
-            font-weight: 600;
-            letter-spacing: 0.5px;
-            text-align: center;
-            margin-bottom: 0.8rem;
-        }
-        .risk-hint {
-            color: #7FA8D9;
-            font-size: 0.82rem;
-            text-align: center;
-            margin-bottom: 0.6rem;
-        }
-        div[data-testid="stRadio"] label {
-            color: #9FC4EC !important;
-        }
+            border: 1px solid #14335F; border-radius: 12px; padding: 1rem 1.1rem; }
+        .card-head { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.6rem; }
+        .card-dot { width: 9px; height: 9px; border-radius: 50%; background: #00E5FF; box-shadow: 0 0 10px #00E5FF; }
+        .card-title { color: #E8F4FF; font-size: 1.08rem; font-weight: 600; letter-spacing: 0.5px; }
+        .card-tag { margin-left: auto; color: #00FFA8; font-size: 0.76rem;
+            border: 1px solid rgba(0, 255, 168, 0.35); border-radius: 20px; padding: 0.12rem 0.6rem; }
+        .section-title { color: #E8F4FF; font-size: 1.18rem; font-weight: 600; margin: 0.2rem 0 0.7rem 0; }
+        .hint { color: #7FA8D9; font-size: 0.82rem; line-height: 1.6; }
+        .profile-card { background: rgba(6, 20, 42, 0.75); border: 1px solid #14335F;
+            border-radius: 12px; padding: 1rem 1.15rem; height: 100%; }
+        .kv-row { display: flex; border-bottom: 1px solid rgba(20, 51, 95, 0.7); padding: 0.45rem 0; font-size: 0.9rem; }
+        .kv-row:last-child { border-bottom: none; }
+        .kv-key { color: #7FA8D9; width: 122px; flex-shrink: 0; }
+        .kv-val { color: #E8F4FF; word-break: break-all; }
+        .badge { display: inline-block; font-size: 0.78rem; padding: 0.15rem 0.55rem;
+            border-radius: 20px; margin: 0.15rem 0.3rem 0.15rem 0; border: 1px solid; }
+        .badge-red { color: #FF9DB0; border-color: rgba(255,107,139,0.6); background: rgba(255,107,139,0.1); }
+        .badge-cyan { color: #7FE9FF; border-color: rgba(0,229,255,0.5); background: rgba(0,229,255,0.08); }
+        .badge-green { color: #8CFFCC; border-color: rgba(0,255,168,0.45); background: rgba(0,255,168,0.08); }
+        .badge-yellow { color: #FFD97A; border-color: rgba(255,201,64,0.5); background: rgba(255,201,64,0.08); }
+        .footer-note { text-align: center; color: #4E6E96; font-size: 0.78rem; margin-top: 1.3rem; }
+        div[data-testid="stRadio"] label { color: #9FC4EC !important; }
+        div[data-testid="stDataFrame"] { border: 1px solid #14335F; border-radius: 10px; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# ---------- 数据加载 ----------
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+# ---------- 数据 ----------
+
+FLAG_NAMES = {
+    "is_penalty": "扣款罚款争议",
+    "is_timeout": "超时时效争议",
+    "is_dispatch": "调度派单争议",
+    "is_insurance": "社保保险争议",
+}
+TEXT_RULES = {
+    "账号处置争议": ["封号", "恢复账号", "申诉", "账号"],
+    "收入结算争议": ["扣款", "罚款", "罚单", "退款", "退费", "工资", "结算"],
+}
+STATUS_OPTIONS = ["待核实", "已联系", "处置中", "已办结", "无需处置"]
 
 
 @st.cache_data
@@ -180,186 +125,581 @@ def load_data():
     freq = pd.read_csv(os.path.join(DATA_DIR, "词云词频表.csv"), encoding="utf-8-sig")
     scatter = pd.read_csv(os.path.join(DATA_DIR, "聚类散点表.csv"), encoding="utf-8-sig")
     jobs = pd.read_csv(os.path.join(DATA_DIR, "岗位聚类结果.csv"), encoding="utf-8-sig")
-    complaints = pd.read_csv(os.path.join(DATA_DIR, "投诉聚类结果.csv"), encoding="utf-8-sig")
-    return freq, scatter, jobs, complaints
+    detail = pd.read_csv(os.path.join(DATA_DIR, "投诉聚类结果.csv"), encoding="utf-8-sig")
+
+    detail = detail.fillna("")
+    n = len(detail)
+    detail.insert(0, "编号", range(1, n + 1))
+    detail.insert(1, "样本编号", [f"R{i:04d}" for i in range(1, n + 1)])
+    detail["日期"] = pd.to_datetime(detail["date"], format="%Y/%m/%d", errors="coerce")
+    detail["PCA_X"] = pd.to_numeric(detail["PCA_X"], errors="coerce")
+    detail["PCA_Y"] = pd.to_numeric(detail["PCA_Y"], errors="coerce")
+    for c in FLAG_NAMES:
+        detail[c] = pd.to_numeric(detail[c], errors="coerce").fillna(0).astype(int)
+    return freq, scatter, jobs, detail
 
 
-freq, scatter, jobs, complaints = load_data()
+freq, scatter, jobs, detail = load_data()
+N = len(detail)
 
-# ---------- 标题区 ----------
-st.markdown(
-    """
-    <div class="dash-title">
-        <h1>外卖骑手权益保障预警系统</h1>
-    </div>
-    <div class="dash-subtitle">收入波动监测 · 就业稳定性分析 · 离职风险预警</div>
-    <div class="dash-divider"></div>
-    """,
-    unsafe_allow_html=True,
+
+def rule_hits(row):
+    """按公开字段生成可解释的命中规则，不产生任何新的预测值。"""
+    hits = []
+    if row["风险等级"] == "高风险":
+        hits.append("模型标记高风险")
+    for col, name in FLAG_NAMES.items():
+        if int(row[col]) == 1:
+            hits.append(name)
+    text = f'{row["title"]} {row["demands"]}'
+    for name, words in TEXT_RULES.items():
+        if any(w in text for w in words):
+            hits.append(name)
+    return hits
+
+
+@st.cache_data
+def build_alerts(df):
+    hits = df.apply(rule_hits, axis=1)
+    tmp = df[["编号", "样本编号", "date", "object", "title", "demands", "风险等级", "聚类簇", "PCA_X", "PCA_Y"]].copy()
+    tmp["命中规则"] = hits.apply(lambda x: "、".join(x))
+    tmp["命中数"] = hits.apply(len)
+    tmp = tmp[tmp["命中数"] > 0].copy()
+    tmp["预警级别"] = tmp["命中数"].apply(lambda k: "紧急" if k >= 4 else ("关注" if k == 3 else "提示"))
+    tmp["风险排序"] = (tmp["风险等级"] == "高风险").astype(int)
+    tmp = tmp.sort_values(["命中数", "风险排序"], ascending=[False, False]).reset_index(drop=True)
+    tmp = tmp.drop(columns=["风险排序"])
+    tmp["处置状态"] = "待核实"
+    return tmp
+
+
+alerts = build_alerts(detail)
+if "alert_status" not in st.session_state:
+    st.session_state["alert_status"] = {}
+
+
+def alerts_with_status():
+    out = alerts.copy()
+    out["处置状态"] = out["编号"].map(lambda i: st.session_state["alert_status"].get(int(i), "待核实"))
+    return out
+
+
+def csv_bytes(df):
+    return df.to_csv(index=False).encode("utf-8-sig")
+
+
+def download(label, df, filename):
+    st.download_button(label, data=csv_bytes(df), file_name=filename, mime="text/csv", **width_kw())
+
+
+def badge(text, level="cyan"):
+    return f'<span class="badge badge-{level}">{html.escape(str(text))}</span>'
+
+
+def kv(key, value):
+    return f'<div class="kv-row"><div class="kv-key">{html.escape(str(key))}</div><div class="kv-val">{value}</div></div>'
+
+
+# ---------- 导航 ----------
+
+PAGES = [
+    ("overview", "总览大屏"),
+    ("profile", "画像下钻"),
+    ("query", "筛选查询"),
+    ("alerts", "预警列表"),
+    ("export", "数据导出"),
+]
+PAGE_KEYS = [p[0] for p in PAGES]
+
+try:
+    qp = dict(st.query_params)
+except Exception:
+    qp = {}
+page = qp.get("page", "overview")
+if page not in PAGE_KEYS:
+    page = "overview"
+
+qp_rid = qp.get("rid")
+if qp_rid and str(qp_rid).isdigit() and st.session_state.get("last_qp_rid") != str(qp_rid):
+    st.session_state["sel_no"] = max(1, min(N, int(qp_rid)))
+    st.session_state["last_qp_rid"] = str(qp_rid)
+if "sel_no" not in st.session_state:
+    st.session_state["sel_no"] = 1
+
+nav = "".join(
+    f'<a class="nav-item {"active" if k == page else ""}" href="?page={k}" target="_self">{v}</a>'
+    for k, v in PAGES
 )
-
-# ---------- 顶部指标卡 ----------
-n_complaints = len(complaints)
-n_jobs = len(jobs)
-high_risk = int((complaints["风险等级"] == "高风险").sum())
-high_pct = high_risk / n_complaints * 100 if n_complaints else 0
-n_keywords = len(freq)
-
 st.markdown(
     f"""
-    <div class="metric-row">
-        <div class="metric-card"><div class="metric-value">{n_complaints:,}</div><div class="metric-label">投诉样本量</div></div>
-        <div class="metric-card"><div class="metric-value">{high_pct:.1f}%</div><div class="metric-label">高风险占比</div></div>
-        <div class="metric-card"><div class="metric-value">{n_jobs:,}</div><div class="metric-label">招聘岗位数</div></div>
-        <div class="metric-card"><div class="metric-value">{n_keywords}</div><div class="metric-label">高频关键词</div></div>
-    </div>
+    <div class="dash-title"><h1>外卖骑手权益保障预警系统</h1></div>
+    <div class="dash-subtitle">收入波动监测 · 就业稳定性分析 · 离职风险预警</div>
+    <div class="dash-divider"></div>
+    <div class="nav-bar">{nav}</div>
     """,
     unsafe_allow_html=True,
 )
 
-# ---------- 散点数据类型切换 ----------
-line = st.radio(
-    "散点图数据线",
-    ["投诉风险分群", "岗位类型分群"],
-    horizontal=True,
-    label_visibility="collapsed",
-)
 
-# ---------- 两个图表 ----------
-left, right = st.columns(2, gap="large")
+# ---------- 通用图：可点选散点 SVG ----------
 
-with left:
+def scatter_svg(df, color_col, color_map, label_col, title, clickable=True, selected_no=None, w=760, h=460):
+    d = df.dropna(subset=["PCA_X", "PCA_Y"])
+    xmin, xmax = float(d["PCA_X"].min()), float(d["PCA_X"].max())
+    ymin, ymax = float(d["PCA_Y"].min()), float(d["PCA_Y"].max())
+    xpad = (xmax - xmin) * 0.06 or 1
+    ypad = (ymax - ymin) * 0.06 or 1
+    xmin, xmax, ymin, ymax = xmin - xpad, xmax + xpad, ymin - ypad, ymax + ypad
+    left, right, top, bottom = 58, w - 22, 22, h - 42
+
+    def sx(v):
+        return left + (v - xmin) / (xmax - xmin) * (right - left)
+
+    def sy(v):
+        return bottom - (v - ymin) / (ymax - ymin) * (bottom - top)
+
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" style="display:block;border-radius:10px;" '
+        f'xmlns="http://www.w3.org/2000/svg">',
+        f'<rect x="0" y="0" width="{w}" height="{h}" fill="#081A38"/>',
+        f'<text x="{w/2}" y="17" fill="#E8F4FF" font-size="13" text-anchor="middle" '
+        f'font-family="Microsoft YaHei, sans-serif">{html.escape(title)}</text>',
+    ]
+    for i in range(6):
+        gx = left + i * (right - left) / 5
+        gy = top + i * (bottom - top) / 5
+        parts.append(f'<line x1="{gx:.1f}" y1="{top}" x2="{gx:.1f}" y2="{bottom}" stroke="#14335F" stroke-width="0.6" opacity="0.7"/>')
+        parts.append(f'<line x1="{left}" y1="{gy:.1f}" x2="{right}" y2="{gy:.1f}" stroke="#14335F" stroke-width="0.6" opacity="0.7"/>')
+        xv = xmin + i * (xmax - xmin) / 5
+        yv = ymax - i * (ymax - ymin) / 5
+        parts.append(f'<text x="{gx:.1f}" y="{bottom+18}" fill="#7FA8D9" font-size="10" text-anchor="middle">{xv:.1f}</text>')
+        parts.append(f'<text x="{left-8}" y="{gy+3:.1f}" fill="#7FA8D9" font-size="10" text-anchor="end">{yv:.1f}</text>')
+    parts.append(f'<text x="{(left+right)/2:.1f}" y="{h-5}" fill="#7FA8D9" font-size="10" text-anchor="middle">PCA 成分1</text>')
+    parts.append(f'<text x="13" y="{(top+bottom)/2:.1f}" fill="#7FA8D9" font-size="10" text-anchor="middle" transform="rotate(-90 13 {(top+bottom)/2:.1f})">PCA 成分2</text>')
+
+    groups = sorted(d[color_col].unique(), key=str)
+    lx, ly = right - 8, top + 8
+    for g in groups:
+        c = color_map.get(g, "#00E5FF")
+        parts.append(f'<circle cx="{lx-72}" cy="{ly-4}" r="4.5" fill="{c}"/>')
+        parts.append(f'<text x="{lx-62}" y="{ly}" fill="#E8F4FF" font-size="10">{html.escape(str(g))}</text>')
+        ly += 18
+
+    highlight = []
+    for _, row in d.iterrows():
+        c = color_map.get(row[color_col], "#00E5FF")
+        cx, cy = sx(float(row["PCA_X"])), sy(float(row["PCA_Y"]))
+        tip = html.escape(f'{row.get("样本编号", "")} {str(row[label_col])[:40]} · {row[color_col]}', quote=True)
+        circle = f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.1" fill="{c}" opacity="0.68"><title>{tip}</title></circle>'
+        if clickable:
+            no = int(row["编号"])
+            parts.append(f'<a href="?page=profile&amp;rid={no}" target="_self" style="cursor:pointer;">{circle}</a>')
+        else:
+            parts.append(circle)
+        if selected_no is not None and int(row.get("编号", -1)) == int(selected_no):
+            highlight.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="10" fill="none" stroke="#FFC940" stroke-width="2.5"/>')
+            highlight.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="15" fill="none" stroke="#FFC940" stroke-width="1" opacity="0.75"/>')
+            highlight.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="2.5" fill="#FFC940"/>')
+    parts.extend(highlight)
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def wordcloud_png(freq_df):
+    freq_dict = dict(zip(freq_df["关键词"].astype(str), freq_df["词频"].astype(int)))
+    kw = dict(width=760, height=460, background_color="rgba(0,0,0,0)", mode="RGBA",
+              colormap="Blues", max_words=80, prefer_horizontal=0.9, min_font_size=10,
+              random_state=42)
+    if os.path.exists(CN_FONT):
+        kw["font_path"] = CN_FONT
+    wc = WordCloud(**kw).generate_from_frequencies(freq_dict)
+    fig, ax = plt.subplots(figsize=(9.5, 5.75))
+    fig.patch.set_alpha(0)
+    ax.imshow(wc, interpolation="bilinear")
+    ax.axis("off")
+    plt.tight_layout(pad=0)
+    return fig
+
+
+def cluster_bar_png(counts, title):
+    fig, ax = plt.subplots(figsize=(6.2, 3.1))
+    fig.patch.set_facecolor("#081A38")
+    ax.set_facecolor("#081A38")
+    names = [str(k) for k in counts.index]
+    vals = list(counts.values)
+    bars = ax.barh(names[::-1], vals[::-1], color="#00E5FF", alpha=0.85, height=0.62)
+    ax.set_title(title, color="#E8F4FF", fontsize=12, pad=10)
+    ax.tick_params(colors="#9FC4EC", labelsize=10)
+    for spine in ax.spines.values():
+        spine.set_color("#14335F")
+    ax.grid(axis="x", color="#14335F", alpha=0.6, linewidth=0.6)
+    ax.set_axisbelow(True)
+    for b in bars:
+        ax.text(b.get_width(), b.get_y() + b.get_height() / 2, f" {int(b.get_width())}",
+                color="#9FC4EC", va="center", fontsize=10)
+    plt.tight_layout()
+    return fig
+
+
+# ---------- 页面一：总览大屏 ----------
+
+def render_overview():
+    n_complaints, n_jobs = N, len(jobs)
+    high_risk = int((detail["风险等级"] == "高风险").sum())
+    high_pct = high_risk / n_complaints * 100 if n_complaints else 0
+    n_alert = len(alerts)
     st.markdown(
-        """
-        <div class="chart-card">
-            <div class="card-head">
-                <span class="card-dot"></span>
-                <span class="card-title">词云图 · 高频诉求关键词</span>
-                <span class="card-tag">实时生成</span>
-            </div>
+        f"""
+        <div class="metric-row">
+            <div class="metric-card"><div class="metric-value">{n_complaints:,}</div><div class="metric-label">投诉样本量</div></div>
+            <div class="metric-card"><div class="metric-value">{high_pct:.1f}%</div><div class="metric-label">高风险占比</div></div>
+            <div class="metric-card"><div class="metric-value">{n_alert:,}</div><div class="metric-label">命中预警规则</div></div>
+            <div class="metric-card"><div class="metric-value">{n_jobs:,}</div><div class="metric-label">招聘岗位数</div></div>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    # 词频字典
-    freq_dict = dict(zip(freq["关键词"].astype(str), freq["词频"].astype(int)))
-    font_path = CN_FONT  # 用上面已确定的中文字体路径
-    wc_kwargs = dict(
-        width=760,
-        height=460,
-        background_color="rgba(0,0,0,0)",
-        mode="RGBA",
-        colormap="Blues",
-        max_words=80,
-        prefer_horizontal=0.9,
-        min_font_size=10,
-    )
-    if os.path.exists(font_path):
-        wc_kwargs["font_path"] = font_path
-    wc = WordCloud(**wc_kwargs).generate_from_frequencies(freq_dict)
-    fig_wc, ax = plt.subplots(figsize=(9.5, 5.75))
-    fig_wc.patch.set_alpha(0)
-    ax.imshow(wc, interpolation="bilinear")
-    ax.axis("off")
-    plt.tight_layout(pad=0)
-    st.pyplot(fig_wc, use_container_width=True)
 
-with right:
-    if line == "投诉风险分群":
+    line = st.radio("散点图数据线", ["投诉风险分群", "岗位类型分群"], horizontal=True,
+                    label_visibility="collapsed")
+
+    left, right = st.columns(2, gap="large")
+    with left:
         st.markdown(
-            """
-            <div class="chart-card">
-                <div class="card-head">
-                    <span class="card-dot"></span>
-                    <span class="card-title">聚类散点图 · 投诉风险分群</span>
-                    <span class="card-tag">风险分层</span>
-                </div>
-            </div>
-            """,
+            """<div class="chart-card"><div class="card-head"><span class="card-dot"></span>
+            <span class="card-title">词云图 · 高频诉求关键词</span><span class="card-tag">实时生成</span>
+            </div></div>""",
             unsafe_allow_html=True,
         )
-        plot_df = scatter
-        color_col = "风险等级"
-        color_map = {"高风险": "#FF6B8B", "低风险": "#4ECDE6"}
-        title_text = "投诉聚类散点图 · 风险分群"
-    else:
+        st.pyplot(wordcloud_png(freq), **width_kw())
+
+    with right:
+        if line == "投诉风险分群":
+            st.markdown(
+                """<div class="chart-card"><div class="card-head"><span class="card-dot"></span>
+                <span class="card-title">聚类散点图 · 投诉风险分群</span><span class="card-tag">点选下钻</span>
+                </div></div>""",
+                unsafe_allow_html=True,
+            )
+            svg = scatter_svg(detail, "风险等级", {"高风险": "#FF6B8B", "低风险": "#4ECDE6"},
+                              "title", "投诉聚类散点图 · 风险分群", clickable=True)
+            st.markdown(svg, unsafe_allow_html=True)
+            st.caption("散点按 PCA 两维坐标绘制，点任意一个点会打开该条投诉样本的画像详情。")
+        else:
+            st.markdown(
+                """<div class="chart-card"><div class="card-head"><span class="card-dot"></span>
+                <span class="card-title">聚类散点图 · 岗位类型分群</span><span class="card-tag">岗位聚类</span>
+                </div></div>""",
+                unsafe_allow_html=True,
+            )
+            palette = ["#00E5FF", "#FF6B8B", "#00FFA8", "#FFC940", "#7F77DD", "#D4537E"]
+            gs = sorted(jobs["聚类簇"].unique())
+            cmap = {g: palette[i % len(palette)] for i, g in enumerate(gs)}
+            jd = jobs.copy()
+            jd["编号"] = -1
+            jd["样本编号"] = ""
+            svg = scatter_svg(jd, "聚类簇", cmap, "job_title",
+                              "岗位聚类散点图 · 岗位类型分群", clickable=False)
+            st.markdown(svg, unsafe_allow_html=True)
+            st.caption("这一屏是招聘岗位记录，不是骑手个人记录，所以不做个体下钻。切回投诉风险分群可以点选样本。")
+
+    st.markdown(
+        """<div class="panel-card" style="margin-top:1.2rem;">
+        <div class="section-title" style="text-align:center;">骑手流失风险评估</div>
+        <div class="hint" style="text-align:center;">拖动滑块录入该骑手的实际情况，点击按钮生成风险提示</div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+    r1, r2, r3 = st.columns(3)
+    with r1:
+        online_hours = st.slider("骑手日均在线时长（小时）", 0.0, 16.0, 8.0, 0.5)
+    with r2:
+        fine_count = st.slider("近一个月被罚款/扣款次数", 0, 15, 2, 1)
+    with r3:
+        social_freq = st.slider("投诉文本含「社保」相关词的频次", 0, 50, 5, 1)
+    if st.button("点击生成风险评估", **width_kw()):
+        if online_hours > 12 or fine_count > 3:
+            st.error("红色预警：该骑手属于高风险流失群体，建议工会电话干预与心理疏导。")
+        else:
+            st.success("绿色安全：该骑手当前状态稳定。")
+    st.caption("阈值取日均在线 12 小时、月罚款 3 次，来自演示规则，接入正式模型后需要替换。")
+
+
+# ---------- 页面二：画像下钻 ----------
+
+def render_profile():
+    st.markdown('<div class="section-title">单样本画像下钻</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="hint">公开投诉数据不含骑手姓名、工号、手机号等身份字段，这里的画像以一条投诉样本为单位，'
+        '所有字段都来自原始记录或原始字段的直接统计，没有补写个人信息。</div>',
+        unsafe_allow_html=True,
+    )
+
+    c1, c2, c3 = st.columns([1, 1.4, 1])
+    with c1:
+        st.number_input("样本编号（1 到 %d）" % N, 1, N, key="sel_no")
+    with c2:
+        titles = ["按投诉标题定位"] + [f'R{i:04d} · {t[:28]}' for i, t in zip(detail["编号"], detail["title"])]
+        pick = st.selectbox("按标题定位样本", titles)
+        if pick != "按投诉标题定位":
+            no = int(pick.split(" · ")[0][1:])
+            if no != st.session_state["sel_no"]:
+                st.session_state["sel_no"] = no
+                st.rerun()
+    with c3:
+        st.markdown('<div style="height:28px"></div>', unsafe_allow_html=True)
+        st.markdown('<a class="nav-item" href="?page=overview" target="_self">返回散点图</a>', unsafe_allow_html=True)
+
+    no = int(st.session_state["sel_no"])
+    row = detail[detail["编号"] == no].iloc[0]
+    hits = rule_hits(row)
+    tags = "".join(badge(t, "red" if "高风险" in t else "yellow") for t in hits) or badge("未命中预警规则", "green")
+
+    a, b = st.columns(2, gap="large")
+    with a:
+        level = "red" if row["风险等级"] == "高风险" else "cyan"
+        date_txt = row["日期"].strftime("%Y/%m/%d") if pd.notna(row["日期"]) else str(row["date"])
+        body = "".join([
+            kv("样本编号", html.escape(str(row["样本编号"]))),
+            kv("投诉日期", html.escape(date_txt)),
+            kv("被投诉平台", html.escape(str(row["object"]))),
+            kv("投诉标题", html.escape(str(row["title"]))),
+            kv("诉求内容", html.escape(str(row["demands"]))),
+            kv("风险等级", badge(row["风险等级"], level)),
+            kv("聚类簇", badge(f'第 {row["聚类簇"]} 簇', "cyan")),
+            kv("PCA 坐标", html.escape(f'X {row["PCA_X"]:.4f} / Y {row["PCA_Y"]:.4f}')),
+            kv("权益标记", "".join(badge(nm, "yellow") for c, nm in FLAG_NAMES.items() if int(row[c]) == 1) or '<span class="hint">无</span>'),
+            kv("命中规则", tags),
+        ])
+        st.markdown(f'<div class="profile-card">{body}</div>', unsafe_allow_html=True)
+
+    with b:
+        same = detail[detail["聚类簇"] == row["聚类簇"]]
+        share = (same["风险等级"] == "高风险").mean() * 100 if len(same) else 0
+        flags = {nm: int(same[c].mean() * 100) for c, nm in FLAG_NAMES.items()}
+        lines = [
+            kv("同簇样本数", f'{len(same):,} 条'),
+            kv("同簇高风险占比", f'{share:.1f}%'),
+            kv("同簇常见平台", html.escape("、".join(same["object"].value_counts().head(3).index.astype(str)))),
+        ]
+        for nm, pct in flags.items():
+            lines.append(kv(nm, f'同簇 {pct}% 样本带此标记'))
+        lines.append(kv("PCA 位置", f'X {row["PCA_X"]:.4f} / Y {row["PCA_Y"]:.4f}'))
+        st.markdown(f'<div class="profile-card">{"".join(lines)}</div>', unsafe_allow_html=True)
+
+    st.markdown('<div style="height:0.6rem"></div>', unsafe_allow_html=True)
+    p1, p2 = st.columns(2, gap="large")
+    with p1:
+        st.markdown('<div class="chart-card"><div class="card-head"><span class="card-dot"></span>'
+                    '<span class="card-title">该样本在分群中的位置</span></div></div>', unsafe_allow_html=True)
+        svg = scatter_svg(detail, "风险等级", {"高风险": "#FF6B8B", "低风险": "#4ECDE6"},
+                          "title", "当前样本位置（黄圈标记）", clickable=True, selected_no=no)
+        st.markdown(svg, unsafe_allow_html=True)
+    with p2:
+        st.markdown('<div class="chart-card"><div class="card-head"><span class="card-dot"></span>'
+                    '<span class="card-title">同簇权益标记分布</span></div></div>', unsafe_allow_html=True)
+        same = detail[detail["聚类簇"] == row["聚类簇"]]
+        counts = pd.Series({nm: int(same[c].sum()) for c, nm in FLAG_NAMES.items()})
+        st.pyplot(cluster_bar_png(counts, f'第 {row["聚类簇"]} 簇 · 标记命中条数'), **width_kw())
+
+    st.markdown('<div class="section-title" style="margin-top:1rem;">处置提示</div>', unsafe_allow_html=True)
+    if hits:
         st.markdown(
-            """
-            <div class="chart-card">
-                <div class="card-head">
-                    <span class="card-dot"></span>
-                    <span class="card-title">聚类散点图 · 岗位类型分群</span>
-                    <span class="card-tag">岗位聚类</span>
-                </div>
-            </div>
-            """,
+            f'<div class="hint">这条样本命中 {len(hits)} 条规则：{html.escape("、".join(hits))}。'
+            '建议先核对原始投诉文本，再决定是否联系平台或工会跟进。规则由字段直接生成，只是排序依据，不是模型判定。</div>',
             unsafe_allow_html=True,
         )
-        plot_df = jobs
-        color_col = "聚类簇"
-        palette = ["#00E5FF", "#FF6B8B", "#00FFA8", "#FFC940", "#7F77DD", "#D4537E"]
-        color_map = {c: palette[i % len(palette)] for i, c in enumerate(sorted(plot_df[color_col].unique()))}
-        title_text = "岗位聚类散点图 · 岗位类型分群"
-
-    fig_sc, ax_sc = plt.subplots(figsize=(9.5, 6.6))
-    fig_sc.patch.set_facecolor("#081A38")
-    ax_sc.set_facecolor("#081A38")
-    groups = sorted(plot_df[color_col].unique())
-    for g in groups:
-        sub = plot_df[plot_df[color_col] == g]
-        ax_sc.scatter(
-            sub["PCA_X"], sub["PCA_Y"],
-            c=color_map.get(g, "#00E5FF"),
-            s=22, alpha=0.72,
-            edgecolors="none",
-            label=str(g),
-        )
-    ax_sc.set_title(title_text, color="#E8F4FF", fontsize=14, pad=12)
-    ax_sc.set_xlabel("PCA 成分1", color="#7FA8D9", fontsize=11)
-    ax_sc.set_ylabel("PCA 成分2", color="#7FA8D9", fontsize=11)
-    ax_sc.tick_params(colors="#7FA8D9", labelsize=10)
-    for spine in ax_sc.spines.values():
-        spine.set_color("#14335F")
-    ax_sc.grid(True, color="#14335F", alpha=0.5, linewidth=0.5)
-    leg = ax_sc.legend(
-        loc="upper right",
-        facecolor="#0A1C38",
-        edgecolor="#14335F",
-        labelcolor="#E8F4FF",
-        fontsize=10,
-        framealpha=0.85,
-    )
-    plt.tight_layout()
-    st.pyplot(fig_sc, use_container_width=True)
-
-# ---------- 骑手流失风险评估交互区 ----------
-st.markdown(
-    """
-    <div class="risk-panel">
-        <div class="risk-title">🩺 骑手流失风险评估</div>
-        <div class="risk-hint">拖动下方滑块录入该骑手的实际情况，点击按钮生成风险提示</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-r1, r2, r3 = st.columns(3)
-with r1:
-    online_hours = st.slider("骑手日均在线时长（小时）", 0.0, 16.0, 8.0, 0.5)
-with r2:
-    fine_count = st.slider("近一个月被罚款/扣款次数", 0, 15, 2, 1)
-with r3:
-    social_freq = st.slider("投诉文本含「社保」相关词的频次", 0, 50, 5, 1)
-
-if st.button("🚨 点击生成风险评估", use_container_width=True):
-    if online_hours > 12 or fine_count > 3:
-        st.error("🚨 红色预警：该骑手属于高风险流失群体！建议工会立刻进行电话干预与心理疏导。")
     else:
-        st.success("✅ 绿色安全：该骑手当前状态稳定。")
+        st.markdown('<div class="hint">这条样本没有命中预警规则，可留作常规记录。</div>', unsafe_allow_html=True)
+    download("导出该样本明细 CSV", detail[detail["编号"] == no], f'骑手样本_{row["样本编号"]}.csv')
+
+
+# ---------- 页面三：筛选查询 ----------
+
+def render_query():
+    st.markdown('<div class="section-title">筛选查询</div>', unsafe_allow_html=True)
+    st.markdown('<div class="hint">按等级、簇、平台、日期、关键词和权益标记组合筛选，点结果表格的任意一行可以看该样本的摘要。</div>',
+                unsafe_allow_html=True)
+
+    valid_dates = detail["日期"].dropna()
+    dmin = valid_dates.min().date() if len(valid_dates) else None
+    dmax = valid_dates.max().date() if len(valid_dates) else None
+
+    f1, f2, f3 = st.columns(3)
+    with f1:
+        lv = st.multiselect("风险等级", ["高风险", "低风险"], default=[], placeholder="全部等级")
+    with f2:
+        cl = st.multiselect("聚类簇", sorted(detail["聚类簇"].unique().tolist()), default=[], placeholder="全部簇")
+    with f3:
+        plat = st.selectbox("被投诉平台", ["全部"] + sorted(detail["object"].astype(str).unique().tolist()))
+
+    f4, f5, f6 = st.columns(3)
+    with f4:
+        kw = st.text_input("标题或诉求包含", placeholder="例如 罚单、社保、封号")
+    with f5:
+        flag = st.multiselect("权益标记", list(FLAG_NAMES.values()), default=[], placeholder="全部标记")
+    with f6:
+        date_range = st.date_input("投诉日期范围", value=(dmin, dmax), min_value=dmin, max_value=dmax) if dmin else []
+
+    mask = pd.Series(True, index=detail.index)
+    if lv:
+        mask &= detail["风险等级"].isin(lv)
+    if cl:
+        mask &= detail["聚类簇"].isin(cl)
+    if plat != "全部":
+        mask &= detail["object"] == plat
+    if kw:
+        mask &= (detail["title"].astype(str) + detail["demands"].astype(str)).str.contains(kw, case=False, na=False)
+    for c, nm in FLAG_NAMES.items():
+        if nm in flag:
+            mask &= detail[c] == 1
+    if isinstance(date_range, (list, tuple)) and len(date_range) == 2:
+        start, end = pd.Timestamp(date_range[0]), pd.Timestamp(date_range[1])
+        mask &= (detail["日期"] >= start) & (detail["日期"] <= end)
+
+    result = detail[mask].copy()
+    st.markdown(f'<div class="hint" style="margin:0.5rem 0;">命中 <b style="color:#00E5FF">{len(result):,}</b> 条，'
+                f'占全部样本 {len(result)/N*100:.1f}%。</div>', unsafe_allow_html=True)
+
+    show = result[["样本编号", "date", "object", "title", "demands", "风险等级", "聚类簇", "PCA_X", "PCA_Y"]].rename(
+        columns={"date": "日期", "object": "平台", "title": "投诉标题", "demands": "诉求"})
+    ev = st.dataframe(show, on_select="rerun", selection_mode="single-row", height=400,
+                      **width_kw(), hide_index=True)
+    rows = ev.selection.rows if ev and ev.selection else []
+    if rows:
+        picked = result.iloc[int(rows[0])]
+        st.markdown(
+            f'<div class="profile-card" style="margin-top:0.8rem;">'
+            + kv("样本编号", html.escape(str(picked["样本编号"])))
+            + kv("投诉标题", html.escape(str(picked["title"])))
+            + kv("命中规则", "".join(badge(t, "yellow") for t in rule_hits(picked)) or badge("无", "green"))
+            + f'<div style="margin-top:0.6rem;"><a class="nav-item" href="?page=profile&amp;rid={int(picked["编号"])}" target="_self">查看完整画像</a></div>'
+            + '</div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown('<div style="height:0.5rem"></div>', unsafe_allow_html=True)
+    download("导出当前筛选结果 CSV", result, "筛选查询结果.csv")
+    st.session_state["last_query_result"] = result
+
+
+# ---------- 页面四：预警列表 ----------
+
+def render_alerts():
+    st.markdown('<div class="section-title">预警列表</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="hint">清单由原始字段直接生成：模型标记的高风险算一条，四类权益标记各算一条，'
+        '标题或诉求里出现账号处置、收入结算相关词各算一条。命中四条及以上列为紧急，三条为关注，一到两条为提示。'
+        '这里做的是排序和登记，没有训练新模型。</div>',
+        unsafe_allow_html=True,
+    )
+
+    full = alerts_with_status()
+    counts = full["预警级别"].value_counts()
+    pending = int((full["处置状态"] == "待核实").sum())
+    st.markdown(
+        f"""
+        <div class="metric-row">
+            <div class="metric-card"><div class="metric-value" style="color:#FF6B8B">{int(counts.get("紧急", 0)):,}</div><div class="metric-label">紧急</div></div>
+            <div class="metric-card"><div class="metric-value" style="color:#FFC940">{int(counts.get("关注", 0)):,}</div><div class="metric-label">关注</div></div>
+            <div class="metric-card"><div class="metric-value">{int(counts.get("提示", 0)):,}</div><div class="metric-label">提示</div></div>
+            <div class="metric-card"><div class="metric-value">{pending:,}</div><div class="metric-label">待核实</div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    s1, s2, s3 = st.columns(3)
+    with s1:
+        level = st.multiselect("预警级别", ["紧急", "关注", "提示"], default=[], placeholder="全部级别")
+    with s2:
+        status = st.multiselect("处置状态", STATUS_OPTIONS, default=[], placeholder="全部状态")
+    with s3:
+        plat = st.selectbox("被投诉平台", ["全部"] + sorted(full["object"].astype(str).unique().tolist()))
+
+    view = full.copy()
+    if level:
+        view = view[view["预警级别"].isin(level)]
+    if status:
+        view = view[view["处置状态"].isin(status)]
+    if plat != "全部":
+        view = view[view["object"] == plat]
+    view = view.reset_index(drop=True)
+
+    per_page = 25
+    max_page = max(1, (len(view) + per_page - 1) // per_page)
+    pcol, ecol = st.columns([1, 1])
+    with pcol:
+        pg = st.number_input("页码", 1, max_page, 1)
+    with ecol:
+        st.markdown(f'<div class="hint" style="padding-top:1.6rem;">共 {len(view):,} 条，每页 {per_page} 条，'
+                    f'第 {int(pg)} / {max_page} 页</div>', unsafe_allow_html=True)
+    shown = view.iloc[(int(pg) - 1) * per_page: int(pg) * per_page]
+
+    table = shown[["样本编号", "预警级别", "命中数", "date", "object", "title", "命中规则", "处置状态"]].rename(
+        columns={"date": "日期", "object": "平台", "title": "投诉标题"})
+    st.dataframe(table, height=430, **width_kw(), hide_index=True)
+
+    st.markdown('<div class="section-title" style="margin-top:1rem;">处置登记</div>', unsafe_allow_html=True)
+    d1, d2, d3 = st.columns([2, 1, 1])
+    with d1:
+        options = [f'{r["样本编号"]} · {str(r["title"])[:26]}' for _, r in shown.iterrows()]
+        choice = st.selectbox("选择本页的一条预警", options if options else ["本页无记录"])
+    with d2:
+        new_status = st.selectbox("登记为", STATUS_OPTIONS)
+    with d3:
+        st.markdown('<div style="height:28px"></div>', unsafe_allow_html=True)
+        if st.button("保存登记", **width_kw()) and options:
+            no = int(choice.split(" · ")[0][1:])
+            st.session_state["alert_status"][no] = new_status
+            st.success(f"R{no:04d} 已登记为「{new_status}」")
+    st.caption(f'会话内已登记 {len(st.session_state["alert_status"])} 条。登记结果只保存在当前浏览器会话，刷新页面会清空，导出时会合并进 CSV。')
+
+    download("导出预警清单 CSV（含处置状态）", alerts_with_status(), "预警清单.csv")
+
+
+# ---------- 页面五：数据导出 ----------
+
+def render_export():
+    st.markdown('<div class="section-title">数据导出</div>', unsafe_allow_html=True)
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown('<div class="chart-card"><div class="card-title">原始明细</div>'
+                    f'<div class="hint" style="margin:0.5rem 0 0.8rem 0;">投诉样本 {N:,} 条，岗位记录 {len(jobs):,} 条</div></div>',
+                    unsafe_allow_html=True)
+        download("投诉聚类结果.csv", detail, "投诉聚类结果.csv")
+        download("岗位聚类结果.csv", jobs, "岗位聚类结果.csv")
+    with c2:
+        st.markdown('<div class="chart-card"><div class="card-title">图表数据源</div>'
+                    f'<div class="hint" style="margin:0.5rem 0 0.8rem 0;">词频 {len(freq)} 个词，散点 {len(scatter):,} 个点</div></div>',
+                    unsafe_allow_html=True)
+        download("词云词频表.csv", freq, "词云词频表.csv")
+        download("聚类散点表.csv", scatter, "聚类散点表.csv")
+    with c3:
+        st.markdown('<div class="chart-card"><div class="card-title">业务结果</div>'
+                    f'<div class="hint" style="margin:0.5rem 0 0.8rem 0;">预警 {len(alerts):,} 条，已登记 {len(st.session_state["alert_status"])} 条</div></div>',
+                    unsafe_allow_html=True)
+        download("预警清单.csv", alerts_with_status(), "预警清单.csv")
+        if "last_query_result" in st.session_state:
+            download("最近一次筛选结果.csv", st.session_state["last_query_result"], "筛选查询结果.csv")
+
+
+
+# ---------- 分发 ----------
+
+if page == "overview":
+    render_overview()
+elif page == "profile":
+    render_profile()
+elif page == "query":
+    render_query()
+elif page == "alerts":
+    render_alerts()
+else:
+    render_export()
 
 st.markdown(
-    """
-    <div class="footer-note">数据来源：黑猫投诉 / 招聘平台公开数据 </div>
-    """,
+    '<div class="footer-note">数据来源：黑猫投诉 / 招聘平台公开数据</div>',
     unsafe_allow_html=True,
 )
