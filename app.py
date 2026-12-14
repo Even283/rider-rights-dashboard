@@ -8,7 +8,9 @@
 
 import os
 import html
+import math
 import inspect
+from collections import Counter
 
 import pandas as pd
 import streamlit as st
@@ -141,6 +143,28 @@ def load_data():
 
 freq, scatter, jobs, detail = load_data()
 N = len(detail)
+
+# 词云口径：从投诉明细的 demands 字段拆分诉求标签，取出现 5 次及以上的标准标签。
+# 原始四份 CSV 只读，这里在内存里统计，不落盘、不改写数据文件。
+MIN_DEMAND_COUNT = 5
+
+
+def demand_freq_table(df):
+    counter = Counter()
+    total = 0
+    for raw in df["demands"].astype(str):
+        for tag in raw.split(","):
+            tag = tag.strip().strip("。,，、； ")
+            if tag:
+                counter[tag] += 1
+                total += 1
+    rows = [(w, n) for w, n in counter.most_common() if n >= MIN_DEMAND_COUNT]
+    out = pd.DataFrame(rows, columns=["关键词", "词频"])
+    coverage = sum(n for _, n in rows) / total if total else 0
+    return out, len(counter), total, coverage
+
+
+demand_freq, DEMAND_ALL, DEMAND_TOTAL, DEMAND_COVERAGE = demand_freq_table(detail)
 
 
 def rule_hits(row):
@@ -306,10 +330,13 @@ def scatter_svg(df, color_col, color_map, label_col, title, clickable=True, sele
 
 
 def wordcloud_png(freq_df):
-    freq_dict = dict(zip(freq_df["关键词"].astype(str), freq_df["词频"].astype(int)))
+    # 头部标签频次远高于长尾，字号用开方压缩差距并设上限，避免两个词占满整张图。
+    freq_dict = {str(w): math.sqrt(int(n)) for w, n in
+                 zip(freq_df["关键词"], freq_df["词频"])}
     kw = dict(width=760, height=460, background_color="rgba(0,0,0,0)", mode="RGBA",
-              colormap="Blues", max_words=80, prefer_horizontal=0.9, min_font_size=10,
-              random_state=42)
+              colormap="Blues", max_words=len(freq_dict), prefer_horizontal=1.0,
+              min_font_size=12, max_font_size=110, relative_scaling=0.3,
+              margin=4, random_state=42)
     if os.path.exists(CN_FONT):
         kw["font_path"] = CN_FONT
     wc = WordCloud(**kw).generate_from_frequencies(freq_dict)
@@ -371,7 +398,12 @@ def render_overview():
             </div></div>""",
             unsafe_allow_html=True,
         )
-        st.pyplot(wordcloud_png(freq), **width_kw())
+        st.pyplot(wordcloud_png(demand_freq), **width_kw())
+        st.caption(
+            f"来源：投诉明细 demands 字段的诉求标签，共 {DEMAND_ALL} 类；"
+            f"取出现 {MIN_DEMAND_COUNT} 次及以上的 {len(demand_freq)} 类，"
+            f"覆盖 {DEMAND_COVERAGE * 100:.1f}% 的诉求标注。字号按词频开方缩放。"
+        )
 
     with right:
         if line == "投诉风险分群":
@@ -672,10 +704,12 @@ def render_export():
         download("岗位聚类结果.csv", jobs, "岗位聚类结果.csv")
     with c2:
         st.markdown('<div class="chart-card"><div class="card-title">图表数据源</div>'
-                    f'<div class="hint" style="margin:0.5rem 0 0.8rem 0;">词频 {len(freq)} 个词，散点 {len(scatter):,} 个点</div></div>',
+                    f'<div class="hint" style="margin:0.5rem 0 0.8rem 0;">诉求标签 {len(demand_freq)} 类，'
+                    f'散点 {len(scatter):,} 个点，原始分词 {len(freq)} 词</div></div>',
                     unsafe_allow_html=True)
-        download("词云词频表.csv", freq, "词云词频表.csv")
+        download("诉求词频表.csv", demand_freq, "诉求词频表.csv")
         download("聚类散点表.csv", scatter, "聚类散点表.csv")
+        download("词云词频表.csv", freq, "词云词频表.csv")
     with c3:
         st.markdown('<div class="chart-card"><div class="card-title">业务结果</div>'
                     f'<div class="hint" style="margin:0.5rem 0 0.8rem 0;">预警 {len(alerts):,} 条，已登记 {len(st.session_state["alert_status"])} 条</div></div>',
